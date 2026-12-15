@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="hi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Saath Dekho</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="home" class="screen">
+  <h1>Saath Dekho</h1>
+  <p class="sub">Private video, sirf link wale dekhein</p>
+  <button id="btnHost" class="big">Video dikhana hai</button>
+  <div class="or">ya</div>
+  <input id="pasted" placeholder="Dost ka link yahan paste karein" autocapitalize="off" autocomplete="off">
+  <button id="btnJoin" class="big alt">Link se judein</button>
+</div>
+
+<div id="host" class="screen" hidden>
+  <h2>Aapka link</h2>
+  <input id="link" readonly>
+  <div class="row">
+    <button id="btnShare">Share</button>
+    <button id="btnCopy" class="alt">Copy</button>
+  </div>
+  <p class="sub">Dekhne wale: <b id="count">0</b> / 6</p>
+  <label class="pick">Gallery se video chunein
+    <input id="pick" type="file" accept="video/*" hidden>
+  </label>
+  <video id="hostVideo" controls playsinline></video>
+  <button id="btnStop" class="alt">Band karein</button>
+</div>
+
+<div id="viewer" class="screen" hidden>
+  <video id="remote" playsinline autoplay></video>
+  <p id="vstatus" class="sub">Host ke video shuru karne ka intezaar...</p>
+  <button id="tapplay" hidden>Play dabayein</button>
+  <button id="btnLeave" class="alt">Bahar niklein</button>
+</div>
+
+<div id="toast" hidden></div>
+<script src="peerjs.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
