@@ -1,6 +1,7 @@
 *{box-sizing:border-box}
 body{margin:0;background:#0f1115;color:#eee;font-family:system-ui,sans-serif;padding:env(safe-area-inset-top) 16px 24px}
-.screen{max-width:480px;margin:0 auto;padding-top:24px}
+body.lock{overflow:hidden}
+.screen{max-width:900px;margin:0 auto;padding-top:24px}
 h1{margin:8px 0}h2{margin:8px 0}
 .sub{color:#9aa3b2}
 input{width:100%;padding:14px;border-radius:12px;border:1px solid #2a2f3a;background:#181b22;color:#eee;margin:8px 0;font-size:15px}
@@ -8,5 +9,23 @@ button,.pick{display:block;width:100%;padding:14px;border-radius:12px;border:0;b
 button.alt{background:#2a2f3a}
 .row{display:flex;gap:8px}
 .or{text-align:center;color:#667;margin:12px 0}
-video{width:100%;background:#000;border-radius:12px;margin:12px 0;max-height:60vh}
-#toast{position:fixed;left:16px;right:16px;bottom:24px;background:#333;padding:12px;border-radius:10px;text-align:center}
+.chk{display:flex;align-items:center;gap:10px;color:#cbd2e0;font-size:14px;margin:8px 0}
+.chk input{width:auto;margin:0}
+#toast{position:fixed;left:16px;right:16px;bottom:24px;background:#333;padding:12px;border-radius:10px;text-align:center;z-index:100}
+
+/* Player */
+.player{position:relative;background:#000;border-radius:12px;overflow:hidden;margin:12px 0;user-select:none;-webkit-user-select:none;touch-action:manipulation}
+.player video{display:block;width:100%;height:auto;aspect-ratio:16/9;background:#000;object-fit:contain;margin:0;border-radius:0}
+.player.fs{position:fixed;inset:0;z-index:50;margin:0;border-radius:0;width:100vw;height:100vh;height:100dvh}
+.player.fs video{width:100%;height:100%;aspect-ratio:auto}
+.ctl{position:absolute;left:0;right:0;bottom:0;padding:28px 10px 8px;background:linear-gradient(transparent,rgba(0,0,0,.85));transition:opacity .25s}
+.player.hide .ctl{opacity:0;pointer-events:none}
+.seekrow{display:flex;align-items:center;gap:8px;font-size:12px;color:#fff}
+.seekrow input[type=range]{flex:1;width:auto;margin:0;padding:0;height:28px;background:none;border:0;accent-color:#ff8800}
+.btnrow{display:flex;justify-content:center;align-items:center;flex-wrap:wrap}
+.btnrow button{display:inline-block;width:auto;min-width:50px;padding:9px 12px;margin:3px;background:rgba(255,255,255,.15);font-size:15px;border-radius:50px}
+.btnrow button.main{background:#ff8800;min-width:62px}
+.flash{position:absolute;top:40%;left:50%;transform:translate(-50%,-50%);background:rgba(0,0,0,.65);color:#fff;padding:10px 18px;border-radius:30px;font-size:18px;opacity:0;pointer-events:none;transition:opacity .2s}
+.flash.on{opacity:1}
+.bigplay{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:auto;padding:16px 26px;background:#ff8800}
+.player.ro .b-back,.player.ro .b-fwd,.player.ro .b-play,.player.ro .b-rate,.player.ro .sk{opacity:.35;pointer-events:none}
