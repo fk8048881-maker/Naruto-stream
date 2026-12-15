@@ -18,10 +18,17 @@ jobs:
       - run: npm install
       - run: cp node_modules/peerjs/dist/peerjs.min.js www/peerjs.min.js
       - run: npx cap add android
+      - name: Make app icon
+        continue-on-error: true
+        run: |
+          mkdir -p assets
+          cp icon-only.png assets/icon-only.png
+          npx --yes @capacitor/assets generate --android --iconBackgroundColor '#000000' --iconBackgroundColorDark '#000000'
       - run: npx cap sync android
       - run: chmod +x gradlew && ./gradlew assembleDebug
         working-directory: android
+      - run: mv android/app/build/outputs/apk/debug/app-debug.apk SpiderPlayer.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: SaathDekho-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: SpiderPlayer-apk
+          path: SpiderPlayer.apk
