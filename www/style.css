@@ -1,3 +1,4 @@
+[hidden]{display:none !important}
 *{box-sizing:border-box}
 body{margin:0;background:#0f1115;color:#eee;font-family:system-ui,sans-serif;padding:env(safe-area-inset-top) 16px 24px}
 body.lock{overflow:hidden}
