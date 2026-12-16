@@ -11,6 +11,8 @@
 #splash img{position:absolute;width:38vw;max-width:220px;opacity:.9}
 #splash video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;opacity:0;transition:opacity .25s}
 #splash video.on{opacity:1}
+.chk.sel{justify-content:space-between}
+.chk select{flex:1;max-width:60%;padding:10px;border-radius:10px;border:1px solid #2a2f3a;background:#181b22;color:#eee;font-size:15px}
 .brand{display:flex;align-items:center;gap:14px;margin:6px 0 4px}
 .brand img{width:62px;height:62px;border-radius:16px;flex:none}
 .brand h1{margin:0;font-size:27px;font-weight:900;letter-spacing:.12em;color:#fff;text-shadow:0 0 14px rgba(229,36,36,.6)}
@@ -39,6 +41,14 @@
     <button id="btnCopy" class="alt">Copy</button>
   </div>
   <p class="sub">Dekhne wale: <b id="count">0</b> / 6</p>
+  <label class="chk sel">Quality
+    <select id="quality">
+      <option value="low">360p (kamzor net)</option>
+      <option value="mid" selected>480p (balanced)</option>
+      <option value="hd">720p HD</option>
+      <option value="fhd">1080p Full HD</option>
+    </select>
+  </label>
   <label class="chk"><input type="checkbox" id="allowCtl" checked> Dekhne wale bhi aage-peeche aur pause kar sakein</label>
   <label class="pick">Gallery se video chunein
     <input id="pick" type="file" accept="video/*" hidden>
@@ -49,6 +59,13 @@
 
 <div id="viewer" class="screen" hidden>
   <div id="viewerPlayer"></div>
+  <label class="chk sel">Buffer
+    <select id="bufSel">
+      <option value="low">Kam (tez)</option>
+      <option value="normal" selected>Normal</option>
+      <option value="high">Zyada (smooth)</option>
+    </select>
+  </label>
   <p id="vstatus" class="sub">Host ke video shuru karne ka intezaar...</p>
   <button id="btnLeave" class="alt">Bahar niklein</button>
 </div>
