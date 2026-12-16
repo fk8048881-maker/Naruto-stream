@@ -18,6 +18,7 @@ jobs:
       - run: npm install
       - run: cp node_modules/peerjs/dist/peerjs.min.js www/peerjs.min.js
       - run: cp splash.mp4 www/splash.mp4
+      - run: cp icon-only.png www/logo.png
       - run: npx cap add android
       - run: pip install pillow
       - name: Spider icon and black launch screen
