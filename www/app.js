@@ -4,6 +4,16 @@ const ICE = { iceServers: [
   { urls: 'stun:stun1.l.google.com:19302' }
 ] };
 const RATES = [1, 1.25, 1.5, 2, 0.75];
+// Quality: h = chhoti side ki pixels (480 = 480p), kbps = max bitrate
+const QUALITY = {
+  low: { h: 360, kbps: 900 },
+  mid: { h: 480, kbps: 1500 },
+  hd:  { h: 720, kbps: 3000 },
+  fhd: { h: 1080, kbps: 5000 }
+};
+// Viewer buffer (milliseconds): zyada buffer = zyada smooth, thoda late
+const BUFFER_MS = { low: 500, normal: 2000, high: 4000 };
+
 const $ = id => document.getElementById(id);
 const hex = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => b.toString(16).padStart(2, '0')).join('');
 function show(id) { document.querySelectorAll('.screen').forEach(s => s.hidden = s.id !== id); }
@@ -14,6 +24,18 @@ function fmt(s) {
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
   return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0');
 }
+
+/* ---------- screen on rakhna (phone so na jaye) ---------- */
+let wakeLock = null;
+async function keepAwake(on) {
+  try {
+    if (on) wakeLock = await navigator.wakeLock.request('screen');
+    else if (wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch (e) {}
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && (peer)) keepAwake(true);
+});
 
 /* ---------- VLC jaisa player (host aur viewer dono ke liye) ---------- */
 function makePlayer(box, mode, api) {
@@ -33,6 +55,7 @@ function makePlayer(box, mode, api) {
         <button class="b-play main">▶</button>
         <button class="b-fwd">10 ⏩</button>
         <button class="b-rate">1x</button>
+        ${mode === 'viewer' ? '<button class="b-vol">🔊</button>' : ''}
         <button class="b-fs">⛶</button>
       </div>
     </div>
@@ -78,9 +101,11 @@ function makePlayer(box, mode, api) {
   q('.b-fwd').onclick = () => { api.skip(10); say('+10s ⏩'); showCtl(); };
   br.onclick = () => { api.rate(); showCtl(); };
   q('.b-fs').onclick = () => setFs(!el.classList.contains('fs'));
+  const vb = q('.b-vol');
+  if (vb) vb.onclick = () => { video.muted = !video.muted; vb.textContent = video.muted ? '🔇' : '🔊'; showCtl(); };
   sk.oninput = () => { dragging = true; tc.textContent = fmt((sk.value / 1000) * st.d); showCtl(); };
   sk.onchange = () => { api.seek((sk.value / 1000) * st.d); dragging = false; };
-  big.onclick = () => { video.play().catch(() => {}); big.hidden = true; };
+  big.onclick = () => { video.muted = false; video.play().catch(() => {}); big.hidden = true; };
 
   el.addEventListener('click', e => {
     if (e.target.closest('.ctl') || e.target.closest('.bigplay')) return;
@@ -115,13 +140,80 @@ function hostState(v) {
   return { t: 'st', c: v.currentTime || 0, d: isFinite(v.duration) ? v.duration : 0, p: v.paused, r: v.playbackRate, a: $('allowCtl').checked };
 }
 
-let peer = null, secret = '', stream = null, hostP = null, viewerP = null, ticker = null, viewerConn = null;
+let peer = null, secret = '', stream = null, hostP = null, viewerP = null, ticker = null, viewerConn = null, viewerCall = null;
 const viewers = new Map();
+
+/* ---------- AWAAZ: host ki awaaz ko pakka stream mein jodna ---------- */
+let audioCtx = null, audioDest = null, audioHooked = null;
+function ensureAudio(vid) {
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    if (audioHooked !== vid) {
+      const src = audioCtx.createMediaElementSource(vid);
+      if (!audioDest) audioDest = audioCtx.createMediaStreamDestination();
+      src.connect(audioDest);              // dekhne walon ke liye
+      src.connect(audioCtx.destination);   // host ko khud sunne ke liye
+      audioHooked = vid;
+    }
+  } catch (e) { audioDest = null; }
+}
+function buildStream(vid) {
+  const cap = vid.captureStream ? vid.captureStream() : vid.mozCaptureStream();
+  const out = new MediaStream(cap.getVideoTracks());
+  out.getVideoTracks().forEach(t => { try { t.contentHint = 'motion'; } catch (e) {} });
+  let got = false;
+  if (audioDest && audioHooked === vid) {
+    audioDest.stream.getAudioTracks().forEach(t => { out.addTrack(t); got = true; });
+  }
+  if (!got) cap.getAudioTracks().forEach(t => out.addTrack(t));
+  return out;
+}
+// Awaaz ko stereo aur achchi quality mein bhejna
+function tuneSdp(sdp) {
+  try {
+    return sdp.replace(/useinbandfec=1/g, 'useinbandfec=1;stereo=1;sprop-stereo=1;maxaveragebitrate=128000');
+  } catch (e) { return sdp; }
+}
+
+/* ---------- quality (host) ---------- */
+async function tuneSender(call) {
+  const pc = call && call.peerConnection;
+  if (!pc) return;
+  const q = QUALITY[$('quality').value] || QUALITY.mid;
+  const vid = hostP && hostP.video;
+  const short = vid && vid.videoWidth ? Math.min(vid.videoWidth, vid.videoHeight) : q.h;
+  const scale = Math.max(1, short / q.h);
+  for (const s of pc.getSenders()) {
+    if (!s.track) continue;
+    const p = s.getParameters();
+    if (!p.encodings || !p.encodings.length) p.encodings = [{}];
+    const e = p.encodings[0];
+    if (s.track.kind === 'video') {
+      e.maxBitrate = q.kbps * 1000;
+      e.scaleResolutionDownBy = scale;
+      e.maxFramerate = 30;
+      try {
+        const full = JSON.parse(JSON.stringify(p));
+        full.encodings[0].networkPriority = 'high';
+        full.encodings[0].priority = 'high';
+        full.degradationPreference = 'maintain-framerate';
+        await s.setParameters(full);
+        continue;
+      } catch (err) {}
+    } else {
+      e.maxBitrate = 128000;
+    }
+    try { await s.setParameters(p); } catch (err) {}
+  }
+}
+function scheduleTune(call) { [300, 1500, 4000].forEach(ms => setTimeout(() => tuneSender(call), ms)); }
 
 /* ---------- HOST ---------- */
 function startHost() {
   const roomId = 'sd' + hex(12);
   secret = hex(8);
+  keepAwake(true);
 
   hostP = makePlayer($('hostPlayer'), 'host', {
     toggle: () => doToggle(hostP.video),
@@ -132,19 +224,22 @@ function startHost() {
   const hv = hostP.video;
   ['timeupdate', 'play', 'pause', 'ratechange', 'loadedmetadata', 'durationchange'].forEach(ev =>
     hv.addEventListener(ev, () => hostP.update(hostState(hv))));
+  hv.addEventListener('play', () => { if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume(); });
   hv.addEventListener('playing', () => {
     if (stream) return;
-    stream = hv.captureStream ? hv.captureStream() : hv.mozCaptureStream();
+    stream = buildStream(hv);
     viewers.forEach((_, id) => callViewer(id));
   });
   $('pick').onchange = e => {
     const f = e.target.files[0];
     if (!f) return;
+    ensureAudio(hv);
     stream = null;
     viewers.forEach(v => v.call && v.call.close());
     hv.src = URL.createObjectURL(f);
     hv.play().catch(() => {});
   };
+  $('quality').onchange = () => viewers.forEach(v => v.call && tuneSender(v.call));
 
   ticker = setInterval(() => {
     if (!hostP) return;
@@ -187,28 +282,36 @@ function callViewer(id) {
   const v = viewers.get(id);
   if (!v || !stream) return;
   if (v.call) v.call.close();
-  const call = peer.call(id, stream);
+  const call = peer.call(id, stream, { sdpTransform: tuneSdp });
   v.call = call;
-  setTimeout(() => {
-    try {
-      call.peerConnection.getSenders().forEach(s => {
-        if (s.track && s.track.kind === 'video') {
-          const p = s.getParameters();
-          if (!p.encodings || !p.encodings.length) p.encodings = [{}];
-          p.encodings[0].maxBitrate = 2500000;
-          s.setParameters(p);
-        }
-      });
-    } catch (e) {}
-  }, 1000);
+  scheduleTune(call);
 }
 
 /* ---------- VIEWER ---------- */
 function sendCmd(c) { if (viewerConn && viewerConn.open) viewerConn.send(c); }
 
+// Jitter buffer: thoda peeche rehkar chalna taaki atke nahi
+function tuneReceivers() {
+  const pc = viewerCall && viewerCall.peerConnection;
+  if (!pc) return;
+  const ms = BUFFER_MS[$('bufSel').value] || BUFFER_MS.normal;
+  pc.getReceivers().forEach(r => {
+    try { if ('jitterBufferTarget' in r) r.jitterBufferTarget = ms; } catch (e) {}
+    try { if ('playoutDelayHint' in r) r.playoutDelayHint = ms / 1000; } catch (e) {}
+  });
+}
+function viewerInfo(s) {
+  const v = viewerP && viewerP.video;
+  if (!v) return;
+  const a = s.getAudioTracks().length > 0;
+  const size = v.videoWidth ? ` • ${v.videoWidth}×${v.videoHeight}` : '';
+  $('vstatus').textContent = 'Live chal raha hai' + size + (a ? ' • 🔊' : ' • 🔇 awaaz nahi mili');
+}
+
 function join() {
   const m = $('pasted').value.trim().match(/^SD-(sd[0-9a-f]+)-([0-9a-f]+)$/i);
   if (!m) return toast('Link galat hai');
+  keepAwake(true);
 
   viewerP = makePlayer($('viewerPlayer'), 'viewer', {
     toggle: () => sendCmd({ t: 'cmd', a: 'toggle' }),
@@ -216,6 +319,7 @@ function join() {
     seek: t => sendCmd({ t: 'cmd', a: 'seek', v: t }),
     rate: () => sendCmd({ t: 'cmd', a: 'rate' })
   });
+  $('bufSel').onchange = tuneReceivers;
 
   peer = new Peer({ config: ICE });
   peer.on('error', e => toast(e.type === 'peer-unavailable' ? 'Host online nahi hai' : 'Error: ' + e.type));
@@ -231,22 +335,34 @@ function join() {
     conn.on('close', () => { $('vstatus').textContent = 'Host ne band kar diya'; });
   });
   peer.on('call', call => {
-    call.answer();
+    viewerCall = call;
+    call.answer(undefined, { sdpTransform: tuneSdp });
     call.on('stream', s => {
       if (!viewerP) return;
-      viewerP.video.srcObject = s;
-      $('vstatus').textContent = 'Live chal raha hai';
-      viewerP.video.play().catch(() => viewerP.showBigPlay());
+      const v = viewerP.video;
+      if (v.srcObject !== s) {
+        v.srcObject = s;
+        v.onresize = () => viewerInfo(s);
+      }
+      v.muted = false;
+      v.volume = 1;
+      tuneReceivers();
+      setTimeout(tuneReceivers, 1000);
+      setTimeout(() => viewerInfo(s), 1500);
+      v.play().catch(() => viewerP.showBigPlay());
     });
   });
 }
 
 function leave() {
   clearInterval(ticker); ticker = null;
+  keepAwake(false);
   try { if (hostP) hostP.exitFs(); } catch (e) {}
   try { if (viewerP) viewerP.exitFs(); } catch (e) {}
   if (peer) peer.destroy();
-  peer = null; stream = null; hostP = null; viewerP = null; viewerConn = null;
+  if (audioCtx) { try { audioCtx.close(); } catch (e) {} }
+  audioCtx = null; audioDest = null; audioHooked = null;
+  peer = null; stream = null; hostP = null; viewerP = null; viewerConn = null; viewerCall = null;
   viewers.clear();
   $('hostPlayer').innerHTML = '';
   $('viewerPlayer').innerHTML = '';
