@@ -46,4 +46,14 @@ if m and 'Theme.SplashScreen' in m.group(0):
 elif m:
     t = t.replace(m.group(0), m.group(0).replace('@drawable/splash', '@android:color/black'))
 open(p, 'w').write(t)
+# Mic ki permission (aapas mein baat ke liye)
+mp = 'android/app/src/main/AndroidManifest.xml'
+mt = open(mp).read()
+add = ''
+for perm in ('android.permission.RECORD_AUDIO', 'android.permission.MODIFY_AUDIO_SETTINGS'):
+    if perm not in mt:
+        add += '    <uses-permission android:name="' + perm + '" />\n'
+if add:
+    mt = mt.replace('</manifest>', add + '</manifest>')
+open(mp, 'w').write(mt)
 print('ok')
