@@ -17,6 +17,9 @@
 .brand img{width:62px;height:62px;border-radius:16px;flex:none}
 .brand h1{margin:0;font-size:27px;font-weight:900;letter-spacing:.12em;color:#fff;text-shadow:0 0 14px rgba(229,36,36,.6)}
 .small{font-size:13px;margin:2px 0 8px}
+.player video{max-height:75vh}
+.player.fs video{max-height:none}
+#dlInfo{font-size:13px;color:#7ddc9a;margin:4px 0 8px;min-height:0}
 /* chat */
 .chat{background:#14171d;border:1px solid #232834;border-radius:14px;padding:10px;margin:12px 0}
 .roster{font-size:12px;color:#9aa3b2;margin-bottom:6px;word-break:break-word}
@@ -66,6 +69,7 @@
     </select>
   </label>
   <p id="autoInfo" class="sub small"></p>
+  <label class="chk"><input type="checkbox" id="sendOrig" checked> Original quality bhi bhejo (dekhne wale ke phone par aa jaayegi, phir wahi dikhegi)</label>
   <label class="chk"><input type="checkbox" id="allowCtl" checked> Dekhne wale bhi aage-peeche aur pause kar sakein</label>
   <label class="pick">Gallery se video chunein
     <input id="pick" type="file" accept="video/*" hidden>
@@ -84,6 +88,8 @@
       <option value="high">Zyada (smooth)</option>
     </select>
   </label>
+  <label class="chk"><input type="checkbox" id="wantOrig" checked> Original quality download karein (data lagega)</label>
+  <p id="dlInfo"></p>
   <p id="vstatus" class="sub">Host ke video shuru karne ka intezaar...</p>
   <div id="chatSlotViewer"></div>
   <button id="btnLeave" class="alt">Bahar niklein</button>
