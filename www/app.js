@@ -15,6 +15,8 @@ const QUALITY = {
 const TIERS = [QUALITY.low, QUALITY.mid, QUALITY.hd, QUALITY.fhd];
 // Viewer buffer (milliseconds): zyada buffer = zyada smooth, thoda late
 const BUFFER_MS = { low: 500, normal: 2000, high: 4000 };
+const FILE_MAX = 1024 * 1024 * 1024;   // 1 GB se badi file original mein nahi bhejte
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 const $ = id => document.getElementById(id);
 const hex = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => b.toString(16).padStart(2, '0')).join('');
@@ -68,6 +70,9 @@ function makePlayer(box, mode, api) {
   const bp = q('.b-play'), br = q('.b-rate'), flash = q('.flash'), big = q('.bigplay');
   let st = { c: 0, d: 0, p: true, r: 1 }, dragging = false, hideT = null, tapT = null, lastTap = 0;
   if (mode === 'viewer') video.autoplay = true;
+  const fit = () => { if (video.videoWidth) video.style.aspectRatio = video.videoWidth + ' / ' + video.videoHeight; };
+  video.addEventListener('loadedmetadata', fit);
+  video.addEventListener('resize', fit);
 
   function showCtl() {
     el.classList.remove('hide');
@@ -144,6 +149,8 @@ function hostState(v) {
 
 let peer = null, secret = '', stream = null, hostP = null, viewerP = null, ticker = null, viewerConn = null, viewerCall = null, autoTimer = null;
 let myLabel = '', hostLabel = '';
+let hostFile = null, fileId = 0;                       // host: abhi chal rahi file
+let dl = null, lastMeta = null, localUrl = null, localMode = false, localFid = 0, lastSt = null, liveStream = null;   // viewer: original download
 const viewers = new Map();
 
 /* ---------- NAAM aur UNIQUE ID ---------- */
@@ -385,6 +392,51 @@ async function tuneSender(call) {
 }
 function scheduleTune(call) { [300, 1500, 4000].forEach(ms => setTimeout(() => tuneSender(call), ms)); }
 
+/* ---------- ORIGINAL FILE bhejna (host) ---------- */
+function fileMeta() { return { t: 'filemeta', fid: fileId, name: hostFile.name, size: hostFile.size, type: hostFile.type }; }
+function offerFile() {
+  if (!hostP || !hostFile) return;
+  if (!$('sendOrig').checked) { toAll({ t: 'nofile' }); return; }
+  if (hostFile.size > FILE_MAX) { toAll({ t: 'nofile' }); toast('Ye video 1 GB se badi hai, original nahi bhej sakte. Live quality se chalegi'); return; }
+  toAll(fileMeta());
+}
+function serveFile(conn) {
+  const fid = conn.metadata && conn.metadata.fid;
+  conn.on('open', async () => {
+    if (!viewers.has(conn.peer) || !hostFile || fid !== fileId) { try { conn.close(); } catch (e) {} return; }
+    const f = hostFile;
+    const dc = conn.dataChannel;
+    const t0 = Date.now();
+    let sent = 0;
+    try {
+      conn.send(JSON.stringify({ t: 'start', size: f.size }));
+      const CH = 64 * 1024;
+      for (let off = 0; off < f.size; off += CH) {
+        if (fid !== fileId || !conn.open) return;
+        while ((conn.bufferSize || 0) > 40 || (dc && dc.bufferedAmount > 1048576)) {
+          if (!conn.open) return;
+          await sleep(40);
+        }
+        const buf = await f.slice(off, off + CH).arrayBuffer();
+        conn.send(buf);
+        sent += buf.byteLength;
+        // live video ko jagah dene ke liye speed thodi rokte hain (kul lagbhag 1.2 MB/s)
+        const rate = Math.max(300000, 1200000 / Math.max(1, viewers.size));
+        const wait = sent / rate * 1000 - (Date.now() - t0);
+        if (wait > 5) await sleep(wait);
+      }
+      conn.send(JSON.stringify({ t: 'end' }));
+    } catch (e) {}
+  });
+}
+function startTier() {
+  const vid = hostP && hostP.video;
+  const short = vid && vid.videoWidth ? Math.min(vid.videoWidth, vid.videoHeight) : 720;
+  let t = 0;
+  TIERS.forEach((x, i) => { if (x.h <= short + 8) t = i; });
+  return t;
+}
+
 /* ---------- HOST ---------- */
 function startHost() {
   const roomId = 'sd' + hex(12);
@@ -404,7 +456,7 @@ function startHost() {
   });
   const hv = hostP.video;
   ['timeupdate', 'play', 'pause', 'ratechange', 'loadedmetadata', 'durationchange'].forEach(ev =>
-    hv.addEventListener(ev, () => hostP.update(hostState(hv))));
+    hv.addEventListener(ev, () => { if (hostP) hostP.update(hostState(hv)); }));
   hv.addEventListener('play', () => { if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume(); });
   hv.addEventListener('playing', () => {
     if (stream) return;
@@ -416,12 +468,15 @@ function startHost() {
     if (!f) return;
     ensureAudio(hv);
     stream = null;
-    viewers.forEach(v => v.call && v.call.close());
+    hostFile = f; fileId++;
+    viewers.forEach(v => { v.done = false; if (v.call) v.call.close(); });
     hv.src = URL.createObjectURL(f);
     hv.play().catch(() => {});
+    offerFile();
   };
+  $('sendOrig').onchange = offerFile;
   $('quality').onchange = () => {
-    viewers.forEach(v => { v.tier = 2; v.up = 0; if (v.call) tuneSender(v.call); });
+    viewers.forEach(v => { v.tier = startTier(); v.up = 0; if (v.call) tuneSender(v.call); });
     $('autoInfo').textContent = $('quality').value === 'auto' ? 'Auto: net ke hisaab se badlega' : '';
   };
   $('autoInfo').textContent = 'Auto: net ke hisaab se badlega';
@@ -439,10 +494,16 @@ function startHost() {
   peer.on('error', e => toast('Error: ' + e.type));
   peer.on('call', call => { onVoiceCall(call); });
   peer.on('connection', conn => {
+    if (conn.metadata && conn.metadata.kind === 'file') { serveFile(conn); return; }
     let ok = false;
     conn.on('data', d => {
       if (ok) {
         const me = viewers.get(conn.peer);
+        if (d && d.t === 'gotfile' && me && d.fid === fileId) {
+          me.done = true;
+          if (me.call) { try { me.call.close(); } catch (e) {} me.call = null; }
+          return;
+        }
         if (d && d.t === 'chat' && me && typeof d.text === 'string') {
           const text = d.text.trim().slice(0, 500);
           if (text) {
@@ -465,11 +526,12 @@ function startHost() {
         ok = true;
         const uid = makeUid(conn.peer);
         const label = (cleanName(d.name) || 'Dost') + '#' + uid;
-        viewers.set(conn.peer, { conn, uid, label, tier: 2, up: 0 });
+        viewers.set(conn.peer, { conn, uid, label, tier: startTier(), up: 0, done: false });
         $('count').textContent = viewers.size;
         conn.send({ t: 'ok', you: label, host: hostLabel + ' (Host)' });
         sysAll(label + ' judh gaya');
         sendRoster();
+        if (hostFile && $('sendOrig').checked && hostFile.size <= FILE_MAX) conn.send(fileMeta());
         if (stream) callViewer(conn.peer);
         if (micOn) callMic(conn.peer);
         relays.forEach((r, src) => forwardVoice(r, src, conn.peer));
@@ -494,44 +556,54 @@ function startHost() {
 async function autoTick() {
   if (!hostP) return;
   const auto = $('quality').value === 'auto';
-  let lowest = 9999;
+  let lowest = 9999, info = '';
   for (const [, v] of viewers) {
-    if (v.tier === undefined) v.tier = 2;
+    if (v.tier === undefined) v.tier = startTier();
     lowest = Math.min(lowest, TIERS[v.tier].h);
-    if (!auto || !v.call || !v.call.peerConnection) continue;
+    if (!v.call || !v.call.peerConnection) continue;
     try {
       const st = await v.call.peerConnection.getStats();
-      let avail = null, loss = 0, cpu = false;
+      let avail = null, loss = 0, cpu = false, w = 0, h = 0, bytes = 0;
       st.forEach(r => {
         if (r.type === 'candidate-pair' && (r.nominated || r.state === 'succeeded') && typeof r.availableOutgoingBitrate === 'number') avail = r.availableOutgoingBitrate / 1000;
         if (r.type === 'remote-inbound-rtp' && r.kind === 'video' && typeof r.fractionLost === 'number') loss = r.fractionLost;
-        if (r.type === 'outbound-rtp' && r.kind === 'video' && r.qualityLimitationReason === 'cpu') cpu = true;
+        if (r.type === 'outbound-rtp' && r.kind === 'video') {
+          if (r.qualityLimitationReason === 'cpu') cpu = true;
+          w = r.frameWidth || 0; h = r.frameHeight || 0; bytes = r.bytesSent || 0;
+        }
       });
+      const now = Date.now();
+      if (v.lastT && bytes >= v.lastBytes) v.kbps = Math.round((bytes - v.lastBytes) * 8 / (now - v.lastT));
+      v.lastT = now; v.lastBytes = bytes;
+      if (!info && w) info = ' • bhej raha: ' + w + '×' + h + ' • ' + (v.kbps || 0) + ' kbps';
+      if (!auto || now - (v.callAt || 0) < 8000) continue;   // shuru ke 8 second net ko samajhne dete hain
       let t = v.tier;
-      if (cpu || loss > 0.08) { t = Math.max(0, t - 1); v.up = 0; }
+      if (cpu || loss > 0.1) { t = Math.max(0, t - 1); v.up = 0; }
       else if (avail !== null) {
-        if (avail < TIERS[t].kbps * 0.85) {
+        if (avail < TIERS[t].kbps * 0.7) {
           let k = 0;
           TIERS.forEach((x, i) => { if (x.kbps <= avail * 0.9) k = i; });
           t = Math.min(t, k); v.up = 0;
         } else if (avail >= TIERS[t].kbps * 1.1 && t < TIERS.length - 1) {
           v.up++;
-          if (v.up >= 3) { t++; v.up = 0; }
+          if (v.up >= 2) { t++; v.up = 0; }
         } else v.up = 0;
       }
       if (t !== v.tier) { v.tier = t; await tuneSender(v.call); }
       lowest = Math.min(lowest, TIERS[v.tier].h);
     } catch (e) {}
   }
-  if (auto) $('autoInfo').textContent = 'Auto: abhi ' + (lowest === 9999 ? 'taiyar' : lowest + 'p') + ' (net ke hisaab se badalta hai)';
+  $('autoInfo').textContent = (auto ? 'Auto: abhi ' + (lowest === 9999 ? 'taiyar' : lowest + 'p') : 'Live') + info;
 }
 
 function callViewer(id) {
   const v = viewers.get(id);
-  if (!v || !stream) return;
+  if (!v || !stream || v.done) return;
   if (v.call) v.call.close();
   const call = peer.call(id, stream, { sdpTransform: tuneSdp, metadata: { type: 'video' } });
   v.call = call;
+  v.callAt = Date.now();
+  v.tier = startTier(); v.up = 0;
   scheduleTune(call);
 }
 
@@ -554,6 +626,105 @@ function viewerInfo(s) {
   const a = s.getAudioTracks().length > 0;
   const size = v.videoWidth ? ` • ${v.videoWidth}×${v.videoHeight}` : '';
   $('vstatus').textContent = 'Live chal raha hai' + size + (a ? ' • 🔊' : ' • 🔇 awaaz nahi mili');
+}
+
+/* ---------- ORIGINAL FILE lena aur host ke saath sync chalana (viewer) ---------- */
+function setDl(t) { $('dlInfo').textContent = t; }
+function cancelDownload() {
+  if (dl) { try { dl.conn.close(); } catch (e) {} dl = null; }
+}
+function startDownload(meta) {
+  lastMeta = meta;
+  if (!$('wantOrig').checked || !peer || !viewerConn) return;
+  if (dl && dl.fid === meta.fid) return;
+  if (localMode && localFid !== meta.fid) { exitLocal(false); setDl(''); }   // purani file band
+  cancelDownload();
+  const my = { fid: meta.fid, size: meta.size, got: 0, parts: [], blobs: [], partBytes: 0, pct: -1, type: meta.type || 'video/mp4' };
+  dl = my;
+  setDl('⬇ Original quality aa rahi hai: 0%');
+  const c = peer.connect(viewerConn.peer, { serialization: 'raw', reliable: true, metadata: { kind: 'file', fid: meta.fid } });
+  my.conn = c;
+  c.on('data', d => onFileData(my, d));
+  c.on('close', () => { if (dl === my && my.got < my.size) { dl = null; setDl('⚠ Original adhoori rah gayi, live chal raha hai'); } });
+}
+function onFileData(my, d) {
+  if (dl !== my) return;
+  if (typeof d === 'string') {
+    let m = null;
+    try { m = JSON.parse(d); } catch (e) {}
+    if (m && m.t === 'end') finishDownload(my);
+    return;
+  }
+  let buf = null;
+  if (d instanceof ArrayBuffer) buf = d;
+  else if (d && d.buffer) buf = d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength);
+  if (!buf) return;
+  my.parts.push(buf);
+  my.got += buf.byteLength;
+  my.partBytes += buf.byteLength;
+  if (my.partBytes >= 16 * 1024 * 1024) { my.blobs.push(new Blob(my.parts)); my.parts = []; my.partBytes = 0; }
+  const pct = Math.floor(my.got * 100 / my.size);
+  if (pct !== my.pct) {
+    my.pct = pct;
+    setDl('⬇ Original quality aa rahi hai: ' + pct + '% (' + Math.round(my.got / 1048576) + '/' + Math.round(my.size / 1048576) + ' MB)');
+  }
+}
+function finishDownload(my) {
+  if (my.got !== my.size) { dl = null; setDl('⚠ Original poori nahi aayi, live chal raha hai'); return; }
+  my.blobs.push(new Blob(my.parts));
+  const blob = new Blob(my.blobs, { type: my.type });
+  my.parts = []; my.blobs = [];
+  if (localUrl) URL.revokeObjectURL(localUrl);
+  localUrl = URL.createObjectURL(blob);
+  try { my.conn.close(); } catch (e) {}
+  dl = null;
+  switchToLocal(my.fid);
+}
+function switchToLocal(fid) {
+  const v = viewerP && viewerP.video;
+  if (!v) return;
+  v.onloadedmetadata = () => {
+    localMode = true;
+    localFid = fid;
+    v.onresize = null;
+    v.muted = false;
+    syncLocal(true);
+    v.play().catch(() => viewerP && viewerP.showBigPlay());
+    setDl('✅ Original quality chal rahi hai');
+    $('vstatus').textContent = 'Original quality • ' + v.videoWidth + '×' + v.videoHeight;
+    sendCmd({ t: 'gotfile', fid });   // ab host live video band kar sakta hai
+  };
+  v.onerror = () => { exitLocal(true); setDl('⚠ Original is phone par nahi chali, live chal raha hai'); };
+  v.srcObject = null;
+  v.src = localUrl;
+}
+function exitLocal(restoreLive) {
+  if (!localMode && !localUrl) return;
+  localMode = false;
+  const v = viewerP && viewerP.video;
+  if (v) {
+    v.onloadedmetadata = null; v.onerror = null;
+    try { v.removeAttribute('src'); v.load(); } catch (e) {}
+    if (restoreLive && liveStream) { v.srcObject = liveStream; v.play().catch(() => {}); }
+  }
+  if (localUrl) { URL.revokeObjectURL(localUrl); localUrl = null; }
+}
+// Host ki halat dekhkar apni original video ko usi second par rakhna
+function syncLocal(hard) {
+  if (!localMode || !viewerP || !lastSt) return;
+  const v = viewerP.video, s = lastSt;
+  if (v.readyState < 1) return;
+  const exp = s.c + (s.p ? 0 : (Date.now() - s.rx) / 1000 * s.r);
+  const diff = v.currentTime - exp;
+  let rate = s.r;
+  if (hard || Math.abs(diff) > 0.4 || (s.p && Math.abs(diff) > 0.15)) {
+    try { v.currentTime = Math.max(0, exp); } catch (e) {}
+  } else if (!s.p && Math.abs(diff) > 0.08) {
+    rate = s.r * (1 - Math.max(-0.06, Math.min(0.06, diff * 0.3)));   // halka sa tez/dheema karke barabar karna
+  }
+  if (Math.abs(v.playbackRate - rate) > 0.002) v.playbackRate = rate;
+  if (s.p && !v.paused) v.pause();
+  if (!s.p && v.paused) v.play().catch(() => {});
 }
 
 function join() {
@@ -581,7 +752,9 @@ function join() {
     conn.on('data', d => {
       if (d.t === 'ok') { myLabel = d.you; hostLabel = d.host; show('viewer'); addMsg('', 'Aapki ID: ' + d.you, false, true); }
       else if (d.t === 'no') { toast('Link galat ya room full hai'); leave(); }
-      else if (d.t === 'st' && viewerP) viewerP.update(d);
+      else if (d.t === 'st' && viewerP) { viewerP.update(d); lastSt = Object.assign({ rx: Date.now() }, d); syncLocal(false); }
+      else if (d.t === 'filemeta') startDownload(d);
+      else if (d.t === 'nofile') { lastMeta = null; cancelDownload(); }
       else if (d.t === 'chat') addMsg(d.from, String(d.text || ''), d.from === myLabel);
       else if (d.t === 'sys') addMsg('', String(d.text || ''), false, true);
       else if (d.t === 'roster' && Array.isArray(d.list)) setRoster(d.list.map(String));
@@ -595,6 +768,8 @@ function join() {
     call.on('stream', s => {
       if (!viewerP) return;
       const v = viewerP.video;
+      liveStream = s;
+      if (localMode) { exitLocal(false); setDl(''); }
       if (v.srcObject !== s) {
         v.srcObject = s;
         v.onresize = () => viewerInfo(s);
@@ -614,6 +789,9 @@ function leave() {
   clearInterval(autoTimer); autoTimer = null;
   keepAwake(false);
   stopMic();
+  cancelDownload();
+  try { exitLocal(false); } catch (e) {}
+  hostFile = null; fileId = 0; lastSt = null; lastMeta = null; liveStream = null; setDl('');
   relays.forEach((_, k) => stopRelay(k));
   Array.from(voiceEls.keys()).forEach(stopVoice);
   placeChat('chatHolder');
@@ -638,6 +816,10 @@ try { $('myName').value = localStorage.getItem('sd_name') || ''; } catch (e) {}
 $('btnSend').onclick = sendChat;
 $('chatIn').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); sendChat(); } });
 $('btnMic').onclick = toggleMic;
+$('wantOrig').onchange = () => {
+  if ($('wantOrig').checked) { if (lastMeta && !localMode) startDownload(lastMeta); }
+  else { cancelDownload(); if (!localMode) setDl(''); }
+};
 $('btnHost').onclick = startHost;
 $('btnJoin').onclick = join;
 $('btnStop').onclick = leave;
