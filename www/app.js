@@ -6,10 +6,10 @@ const ICE = { iceServers: [
 const RATES = [1, 1.25, 1.5, 2, 0.75];
 // Quality: h = chhoti side ki pixels (480 = 480p), kbps = max bitrate
 const QUALITY = {
-  low: { h: 360, kbps: 1000 },
-  mid: { h: 480, kbps: 1800 },
-  hd:  { h: 720, kbps: 3500 },
-  fhd: { h: 1080, kbps: 6000 }
+  low: { h: 360, kbps: 1500 },
+  mid: { h: 480, kbps: 2800 },
+  hd:  { h: 720, kbps: 5500 },
+  fhd: { h: 1080, kbps: 9000 }
 };
 // Auto mode in 4 darjon (tier) ke beech net ke hisaab se upar-neeche hota hai
 const TIERS = [QUALITY.low, QUALITY.mid, QUALITY.hd, QUALITY.fhd];
@@ -310,7 +310,7 @@ function ensureAudio(vid) {
 function buildStream(vid) {
   const cap = vid.captureStream ? vid.captureStream() : vid.mozCaptureStream();
   const out = new MediaStream(cap.getVideoTracks());
-  out.getVideoTracks().forEach(t => { try { t.contentHint = 'motion'; } catch (e) {} });
+  out.getVideoTracks().forEach(t => { try { t.contentHint = 'detail'; } catch (e) {} });
   let got = false;
   if (audioDest && audioHooked === vid) {
     audioDest.stream.getAudioTracks().forEach(t => { out.addTrack(t); got = true; });
@@ -322,7 +322,7 @@ function buildStream(vid) {
 function tuneSdp(sdp) {
   try {
     sdp = sdp.replace(/useinbandfec=1/g, 'useinbandfec=1;stereo=1;sprop-stereo=1;maxaveragebitrate=128000');
-    const X = 'x-google-start-bitrate=1500;x-google-min-bitrate=300';
+    const X = 'x-google-start-bitrate=3000;x-google-min-bitrate=500';
     const lines = sdp.split('\r\n');
     const secOf = l => l.split(' ')[0].slice(2);
     let sec = '';
@@ -420,8 +420,8 @@ function serveFile(conn) {
         const buf = await f.slice(off, off + CH).arrayBuffer();
         conn.send(buf);
         sent += buf.byteLength;
-        // live video ko jagah dene ke liye speed thodi rokte hain (kul lagbhag 1.2 MB/s)
-        const rate = Math.max(300000, 1200000 / Math.max(1, viewers.size));
+        // live video ko jagah dene ke liye speed thodi rokte hain (kul lagbhag 2.5 MB/s)
+        const rate = Math.max(300000, 2500000 / Math.max(1, viewers.size));
         const wait = sent / rate * 1000 - (Date.now() - t0);
         if (wait > 5) await sleep(wait);
       }
