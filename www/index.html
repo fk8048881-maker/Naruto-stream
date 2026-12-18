@@ -34,6 +34,7 @@
   <input id="link" readonly>
   <div class="row">
     <button id="btnShare">Share</button>
+    <button id="btnWa" class="alt">WhatsApp</button>
     <button id="btnCopy" class="alt">Copy</button>
   </div>
   <p class="sub">Dekhne wale: <b id="count">0</b> / 6</p>
@@ -50,7 +51,7 @@
   <label class="chk"><input type="checkbox" id="sendOrig" checked> Original quality bhi bhejo (dekhne wale ke phone par aa jaayegi, phir wahi dikhegi)</label>
   <label class="chk"><input type="checkbox" id="allowCtl" checked> Dekhne wale bhi aage-peeche aur pause kar sakein</label>
   <label class="pick">Gallery se video chunein
-    <input id="pick" type="file" accept="video/*" hidden>
+    <input id="pick" type="file" accept="video/*,.mkv,.avi,.mov" hidden>
   </label>
   <div id="hostPlayer"></div>
   <div id="chatSlotHost"></div>
@@ -59,6 +60,9 @@
 
 <div id="viewer" class="screen" hidden>
   <div id="viewerPlayer"></div>
+  <label class="pick">📁 Meri gallery se wahi video chunein (data bachega, quality original)
+    <input id="myPick" type="file" accept="video/*,.mkv,.avi,.mov" multiple hidden>
+  </label>
   <label class="chk sel">Buffer
     <select id="bufSel">
       <option value="low">Kam (tez)</option>
