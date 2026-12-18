@@ -11,6 +11,9 @@
 #splash img{position:absolute;width:38vw;max-width:220px;opacity:.9}
 #splash video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;opacity:0;transition:opacity .25s}
 #splash video.on{opacity:1}
+#hostNote{color:#ffb15c}
+#hostNote:empty{display:none}
+#dlInfo.warn{color:#ffb15c}
 </style>
 </head>
 <body>
@@ -50,9 +53,15 @@
   <p id="autoInfo" class="sub small"></p>
   <label class="chk"><input type="checkbox" id="sendOrig" checked> Original quality bhi bhejo (dekhne wale ke phone par aa jaayegi, phir wahi dikhegi)</label>
   <label class="chk"><input type="checkbox" id="allowCtl" checked> Dekhne wale bhi aage-peeche aur pause kar sakein</label>
-  <label class="pick">Gallery se video chunein
+  <label class="pick">📡 LIVE: gallery se video chunein
     <input id="pick" type="file" accept="video/*,.mkv,.avi,.mov" hidden>
   </label>
+  <p class="sub small">Live: video internet se dost tak jaati hai. Dost ke paas file nahi bhi ho to chalega.</p>
+  <label class="pick">🔁 DONO GALLERY SE (sync): wahi video dono ke phone mein
+    <input id="pickSync" type="file" accept="video/*,.mkv,.avi,.mov" hidden>
+  </label>
+  <p class="sub small">Sync: dono ke phone mein wahi file ho. Video internet par nahi jaati, sirf play/pause sync hota hai. Poori quality, slow net par bhi.</p>
+  <p id="hostNote" class="sub small"></p>
   <div id="hostPlayer"></div>
   <div id="chatSlotHost"></div>
   <button id="btnStop" class="alt">Band karein</button>
