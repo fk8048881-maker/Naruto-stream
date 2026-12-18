@@ -150,6 +150,7 @@ function hostState(v) {
 let peer = null, secret = '', stream = null, hostP = null, viewerP = null, ticker = null, viewerConn = null, viewerCall = null, autoTimer = null;
 let myLabel = '', hostLabel = '';
 let hostFile = null, fileId = 0;                       // host: abhi chal rahi file
+let myFiles = [];                                      // viewer: apni gallery se chuni hui file(en)
 let dl = null, lastMeta = null, localUrl = null, localMode = false, localFid = 0, lastSt = null, liveStream = null;   // viewer: original download
 const viewers = new Map();
 
@@ -393,17 +394,18 @@ async function tuneSender(call) {
 function scheduleTune(call) { [300, 1500, 4000].forEach(ms => setTimeout(() => tuneSender(call), ms)); }
 
 /* ---------- ORIGINAL FILE bhejna (host) ---------- */
-function fileMeta() { return { t: 'filemeta', fid: fileId, name: hostFile.name, size: hostFile.size, type: hostFile.type }; }
+function canServe() { return !!(hostFile && $('sendOrig').checked && hostFile.size <= FILE_MAX); }
+// serve = host original file bhejega ya nahi. Meta hamesha jaata hai, taaki dost apni file se match kar sake
+function fileMeta() { return { t: 'filemeta', fid: fileId, name: hostFile.name, size: hostFile.size, type: hostFile.type, serve: canServe() }; }
 function offerFile() {
   if (!hostP || !hostFile) return;
-  if (!$('sendOrig').checked) { toAll({ t: 'nofile' }); return; }
-  if (hostFile.size > FILE_MAX) { toAll({ t: 'nofile' }); toast('Ye video 1 GB se badi hai, original nahi bhej sakte. Live quality se chalegi'); return; }
+  if ($('sendOrig').checked && hostFile.size > FILE_MAX) toast('Ye video 1 GB se badi hai, original nahi bhej sakte. Live quality se chalegi');
   toAll(fileMeta());
 }
 function serveFile(conn) {
   const fid = conn.metadata && conn.metadata.fid;
   conn.on('open', async () => {
-    if (!viewers.has(conn.peer) || !hostFile || fid !== fileId) { try { conn.close(); } catch (e) {} return; }
+    if (!viewers.has(conn.peer) || !canServe() || fid !== fileId) { try { conn.close(); } catch (e) {} return; }
     const f = hostFile;
     const dc = conn.dataChannel;
     const t0 = Date.now();
@@ -457,6 +459,7 @@ function startHost() {
   const hv = hostP.video;
   ['timeupdate', 'play', 'pause', 'ratechange', 'loadedmetadata', 'durationchange'].forEach(ev =>
     hv.addEventListener(ev, () => { if (hostP) hostP.update(hostState(hv)); }));
+  hv.addEventListener('error', () => toast('Ye video is phone par nahi chal rahi. mkv mein HEVC ya AC3/DTS awaaz ho to nahi chalegi. mp4 (H.264) try karo'));
   hv.addEventListener('play', () => { if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume(); });
   hv.addEventListener('playing', () => {
     if (stream) return;
@@ -531,7 +534,7 @@ function startHost() {
         conn.send({ t: 'ok', you: label, host: hostLabel + ' (Host)' });
         sysAll(label + ' judh gaya');
         sendRoster();
-        if (hostFile && $('sendOrig').checked && hostFile.size <= FILE_MAX) conn.send(fileMeta());
+        if (hostFile) conn.send(fileMeta());
         if (stream) callViewer(conn.peer);
         if (micOn) callMic(conn.peer);
         relays.forEach((r, src) => forwardVoice(r, src, conn.peer));
@@ -633,11 +636,23 @@ function setDl(t) { $('dlInfo').textContent = t; }
 function cancelDownload() {
   if (dl) { try { dl.conn.close(); } catch (e) {} dl = null; }
 }
+function useMine(meta, f) {
+  cancelDownload();
+  if (localUrl) URL.revokeObjectURL(localUrl);
+  localUrl = URL.createObjectURL(f);
+  setDl('📁 Aapki apni file chal rahi hai (data nahi lagega)');
+  switchToLocal(meta.fid);
+}
 function startDownload(meta) {
   lastMeta = meta;
+  if (localMode && localFid !== meta.fid) { exitLocal(false); setDl(''); }   // purani file band
+  if (localMode && localFid === meta.fid) return;
+  const mine = myFiles.find(f => f.size === meta.size);
+  if (mine) { useMine(meta, mine); return; }
+  if (myFiles.length) setDl('⚠ Aapki chuni file host ki file se match nahi hui (size alag hai)');
+  if (!meta.serve) { cancelDownload(); return; }
   if (!$('wantOrig').checked || !peer || !viewerConn) return;
   if (dl && dl.fid === meta.fid) return;
-  if (localMode && localFid !== meta.fid) { exitLocal(false); setDl(''); }   // purani file band
   cancelDownload();
   const my = { fid: meta.fid, size: meta.size, got: 0, parts: [], blobs: [], partBytes: 0, pct: -1, type: meta.type || 'video/mp4' };
   dl = my;
@@ -694,7 +709,7 @@ function switchToLocal(fid) {
     $('vstatus').textContent = 'Original quality • ' + v.videoWidth + '×' + v.videoHeight;
     sendCmd({ t: 'gotfile', fid });   // ab host live video band kar sakta hai
   };
-  v.onerror = () => { exitLocal(true); setDl('⚠ Original is phone par nahi chali, live chal raha hai'); };
+  v.onerror = () => { exitLocal(true); setDl('⚠ Ye file is phone par nahi chali (format ya codec). Live chal raha hai'); };
   v.srcObject = null;
   v.src = localUrl;
 }
@@ -728,7 +743,7 @@ function syncLocal(hard) {
 }
 
 function join() {
-  const m = $('pasted').value.trim().match(/^SD-(sd[0-9a-f]+)-([0-9a-f]+)$/i);
+  const m = $('pasted').value.trim().match(/SD-(sd[0-9a-f]+)-([0-9a-f]+)/i);
   if (!m) return toast('Link galat hai');
   const name = myName();
   keepAwake(true);
@@ -769,7 +784,7 @@ function join() {
       if (!viewerP) return;
       const v = viewerP.video;
       liveStream = s;
-      if (localMode) { exitLocal(false); setDl(''); }
+      if (localMode) { sendCmd({ t: 'gotfile', fid: localFid }); return; }   // apni file chal rahi hai, live ki zaroorat nahi
       if (v.srcObject !== s) {
         v.srcObject = s;
         v.onresize = () => viewerInfo(s);
@@ -791,7 +806,7 @@ function leave() {
   stopMic();
   cancelDownload();
   try { exitLocal(false); } catch (e) {}
-  hostFile = null; fileId = 0; lastSt = null; lastMeta = null; liveStream = null; setDl('');
+  hostFile = null; fileId = 0; lastSt = null; lastMeta = null; liveStream = null; myFiles = []; setDl('');
   relays.forEach((_, k) => stopRelay(k));
   Array.from(voiceEls.keys()).forEach(stopVoice);
   placeChat('chatHolder');
@@ -806,7 +821,7 @@ function leave() {
   viewers.clear();
   $('hostPlayer').innerHTML = '';
   $('viewerPlayer').innerHTML = '';
-  $('pick').value = '';
+  $('pick').value = ''; $('myPick').value = '';
   $('count').textContent = '0';
   $('vstatus').textContent = 'Host ke video shuru karne ka intezaar...';
   show('home');
@@ -824,9 +839,25 @@ $('btnHost').onclick = startHost;
 $('btnJoin').onclick = join;
 $('btnStop').onclick = leave;
 $('btnLeave').onclick = leave;
-$('btnCopy').onclick = () => navigator.clipboard.writeText($('link').value).then(() => toast('Copy ho gaya'));
-$('btnShare').onclick = () => {
-  const text = $('link').value;
-  if (navigator.share) navigator.share({ text }).catch(() => {});
-  else navigator.clipboard.writeText(text).then(() => toast('Copy ho gaya'));
+$('myPick').onchange = e => {
+  myFiles = Array.from(e.target.files || []);
+  if (!myFiles.length) return;
+  if (lastMeta) startDownload(lastMeta);
+  else setDl('📁 ' + myFiles.length + ' file chuni. Host ke video chunne ka intezaar...');
 };
+$('btnCopy').onclick = () => navigator.clipboard.writeText($('link').value).then(() => toast('Copy ho gaya'));
+// Share: phone ka poora share menu (WhatsApp, Telegram, SMS...). Na khule to seedha WhatsApp
+async function shareLink(onlyWhatsApp) {
+  const text = 'Spider Player mein mere saath video dekho. Ye poora link app mein paste karo:\n' + $('link').value;
+  const P = (window.Capacitor && window.Capacitor.Plugins) || {};
+  if (!onlyWhatsApp) {
+    try { if (P.Share) { await P.Share.share({ title: 'Spider Player', text, dialogTitle: 'Link kise bhejna hai?' }); return; } }
+    catch (e) { if (/cancel/i.test(String((e && e.message) || e))) return; }
+    try { if (navigator.share) { await navigator.share({ text }); return; } }
+    catch (e) { if (e && e.name === 'AbortError') return; }
+  }
+  try { await navigator.clipboard.writeText($('link').value); } catch (e) {}
+  window.location.href = 'https://wa.me/?text=' + encodeURIComponent(text);
+}
+$('btnShare').onclick = () => shareLink(false);
+$('btnWa').onclick = () => shareLink(true);
