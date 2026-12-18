@@ -149,7 +149,7 @@ function hostState(v) {
 
 let peer = null, secret = '', stream = null, hostP = null, viewerP = null, ticker = null, viewerConn = null, viewerCall = null, autoTimer = null;
 let myLabel = '', hostLabel = '';
-let hostFile = null, fileId = 0;                       // host: abhi chal rahi file
+let hostFile = null, fileId = 0, hostSync = false;     // host: abhi chal rahi file; hostSync = dono gallery se (live nahi)
 let myFiles = [];                                      // viewer: apni gallery se chuni hui file(en)
 let dl = null, lastMeta = null, localUrl = null, localMode = false, localFid = 0, lastSt = null, liveStream = null;   // viewer: original download
 const viewers = new Map();
@@ -393,13 +393,27 @@ async function tuneSender(call) {
 }
 function scheduleTune(call) { [300, 1500, 4000].forEach(ms => setTimeout(() => tuneSender(call), ms)); }
 
+/* ---------- Awaaz aa rahi hai par picture nahi: pakadna ---------- */
+const NOPIC = '⚠ Is video ka PICTURE is phone par decode nahi ho raha (sirf awaaz aa rahi hai). Aksar 10-bit ya HEVC (x265) video mein aisa hota hai. Video ko H.264 mp4 mein convert karke try karo.';
+function watchPicture(v, onBad) {
+  let n = 0;
+  const t = setInterval(() => {
+    if (!v.isConnected) { clearInterval(t); return; }
+    if (v.paused || v.readyState < 2 || v.srcObject) return;
+    if (++n < 3) return;
+    clearInterval(t);
+    const q = v.getVideoPlaybackQuality && v.getVideoPlaybackQuality();
+    if (q && q.totalVideoFrames === 0) onBad();
+  }, 1500);
+}
+
 /* ---------- ORIGINAL FILE bhejna (host) ---------- */
-function canServe() { return !!(hostFile && $('sendOrig').checked && hostFile.size <= FILE_MAX); }
+function canServe() { return !!(hostFile && !hostSync && $('sendOrig').checked && hostFile.size <= FILE_MAX); }
 // serve = host original file bhejega ya nahi. Meta hamesha jaata hai, taaki dost apni file se match kar sake
-function fileMeta() { return { t: 'filemeta', fid: fileId, name: hostFile.name, size: hostFile.size, type: hostFile.type, serve: canServe() }; }
+function fileMeta() { return { t: 'filemeta', fid: fileId, name: hostFile.name, size: hostFile.size, type: hostFile.type, serve: canServe(), sync: hostSync }; }
 function offerFile() {
   if (!hostP || !hostFile) return;
-  if ($('sendOrig').checked && hostFile.size > FILE_MAX) toast('Ye video 1 GB se badi hai, original nahi bhej sakte. Live quality se chalegi');
+  if (!hostSync && $('sendOrig').checked && hostFile.size > FILE_MAX) toast('Badi video (1 GB+): dost ko live quality milegi. Poori quality ke liye "Dono gallery se (sync)" wala button use karo');
   toAll(fileMeta());
 }
 function serveFile(conn) {
@@ -462,21 +476,25 @@ function startHost() {
   hv.addEventListener('error', () => toast('Ye video is phone par nahi chal rahi. mkv mein HEVC ya AC3/DTS awaaz ho to nahi chalegi. mp4 (H.264) try karo'));
   hv.addEventListener('play', () => { if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume(); });
   hv.addEventListener('playing', () => {
-    if (stream) return;
+    if (stream || hostSync) return;
     stream = buildStream(hv);
     viewers.forEach((_, id) => callViewer(id));
   });
-  $('pick').onchange = e => {
-    const f = e.target.files[0];
-    if (!f) return;
-    ensureAudio(hv);
+  function hostPicked(f, sync) {
+    if (!sync) ensureAudio(hv);
     stream = null;
+    hostSync = sync;
     hostFile = f; fileId++;
-    viewers.forEach(v => { v.done = false; if (v.call) v.call.close(); });
+    $('hostNote').textContent = '';
+    viewers.forEach(v => { v.done = sync; if (v.call) { try { v.call.close(); } catch (e) {} v.call = null; } });
     hv.src = URL.createObjectURL(f);
     hv.play().catch(() => {});
+    watchPicture(hv, () => { $('hostNote').textContent = NOPIC; toast('Video ka picture nahi chal raha, sirf awaaz'); });
     offerFile();
-  };
+    if (sync) $('hostNote').textContent = '🔁 Sync mode: dost ko apni gallery se yahi video chunni hai. Internet par video nahi jaayegi.';
+  }
+  $('pick').onchange = e => { const f = e.target.files[0]; if (f) hostPicked(f, false); };
+  $('pickSync').onchange = e => { const f = e.target.files[0]; if (f) hostPicked(f, true); };
   $('sendOrig').onchange = offerFile;
   $('quality').onchange = () => {
     viewers.forEach(v => { v.tier = startTier(); v.up = 0; if (v.call) tuneSender(v.call); });
@@ -601,7 +619,7 @@ async function autoTick() {
 
 function callViewer(id) {
   const v = viewers.get(id);
-  if (!v || !stream || v.done) return;
+  if (!v || !stream || v.done || hostSync) return;
   if (v.call) v.call.close();
   const call = peer.call(id, stream, { sdpTransform: tuneSdp, metadata: { type: 'video' } });
   v.call = call;
@@ -632,7 +650,7 @@ function viewerInfo(s) {
 }
 
 /* ---------- ORIGINAL FILE lena aur host ke saath sync chalana (viewer) ---------- */
-function setDl(t) { $('dlInfo').textContent = t; }
+function setDl(t) { const d = $('dlInfo'); d.textContent = t; d.classList.toggle('warn', t.charAt(0) === '⚠'); }
 function cancelDownload() {
   if (dl) { try { dl.conn.close(); } catch (e) {} dl = null; }
 }
@@ -650,6 +668,11 @@ function startDownload(meta) {
   const mine = myFiles.find(f => f.size === meta.size);
   if (mine) { useMine(meta, mine); return; }
   if (myFiles.length) setDl('⚠ Aapki chuni file host ki file se match nahi hui (size alag hai)');
+  if (meta.sync) {
+    cancelDownload();
+    if (!myFiles.length) setDl('🔁 Host sync mode mein hai. Upar "Meri gallery se wahi video chunein" dabakar wahi video chunein');
+    return;
+  }
   if (!meta.serve) { cancelDownload(); return; }
   if (!$('wantOrig').checked || !peer || !viewerConn) return;
   if (dl && dl.fid === meta.fid) return;
@@ -701,6 +724,7 @@ function switchToLocal(fid) {
   v.onloadedmetadata = () => {
     localMode = true;
     localFid = fid;
+    watchPicture(v, () => setDl(NOPIC));
     v.onresize = null;
     v.muted = false;
     syncLocal(true);
@@ -806,7 +830,7 @@ function leave() {
   stopMic();
   cancelDownload();
   try { exitLocal(false); } catch (e) {}
-  hostFile = null; fileId = 0; lastSt = null; lastMeta = null; liveStream = null; myFiles = []; setDl('');
+  hostFile = null; fileId = 0; lastSt = null; lastMeta = null; liveStream = null; myFiles = []; hostSync = false; setDl('');
   relays.forEach((_, k) => stopRelay(k));
   Array.from(voiceEls.keys()).forEach(stopVoice);
   placeChat('chatHolder');
@@ -821,7 +845,7 @@ function leave() {
   viewers.clear();
   $('hostPlayer').innerHTML = '';
   $('viewerPlayer').innerHTML = '';
-  $('pick').value = ''; $('myPick').value = '';
+  $('pick').value = ''; $('pickSync').value = ''; $('myPick').value = ''; $('hostNote').textContent = '';
   $('count').textContent = '0';
   $('vstatus').textContent = 'Host ke video shuru karne ka intezaar...';
   show('home');
